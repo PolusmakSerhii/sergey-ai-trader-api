@@ -147,11 +147,21 @@ const plain = value => JSON.parse(JSON.stringify(value));
 
 test('approved commit, market hash and every source/transformed function hash verify', async () => {
   const data = await sources();
-  assert.equal(execFileSync('git', ['rev-parse','HEAD'], { cwd:new URL('..', import.meta.url) }).toString().trim(),
-    CORE_V2_FORMULA_PROVENANCE.sourceCommit);
+  const repository = new URL('..', import.meta.url);
+  const currentHead = execFileSync('git', ['rev-parse','HEAD'], { cwd:repository }).toString().trim();
+  assert.doesNotThrow(() => execFileSync('git', ['merge-base','--is-ancestor',
+    CORE_V2_FORMULA_PROVENANCE.sourceCommit,currentHead], { cwd:repository }));
+  const pinnedMarket = execFileSync('git', ['show',
+    `${CORE_V2_FORMULA_PROVENANCE.sourceCommit}:${CORE_V2_FORMULA_PROVENANCE.sourcePath}`],
+  { cwd:repository }).toString();
+  assert.equal(createHash('sha256').update(pinnedMarket).digest('hex'),
+    CORE_V2_FORMULA_PROVENANCE.sourceFileSha256);
+  assert.equal(data.market, pinnedMarket);
   assert.equal(verifyCoreV2FormulaProvenance({ sourceCommit:CORE_V2_FORMULA_PROVENANCE.sourceCommit,
     sourceText:data.market, extractedFunctions:data.original, snapshotFunctions:data.snapshot,
     policyFunctions:data.policyFunctions,policySourceTexts:data.policySourceTexts }), true);
+  assert.notEqual(currentHead, CORE_V2_FORMULA_PROVENANCE.sourceCommit,
+    'descendant HEAD must not replace the pinned formula source commit');
 });
 
 test('trade-plan and formatter hashes use exact LF lines without a trailing newline', async () => {
