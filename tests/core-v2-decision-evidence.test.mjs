@@ -2,13 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
-  CORE_V2_DECISION_MANIFEST_VERSION,
-  CORE_V2_DECISION_TRACE_VERSION,
+  CORE_V2_LEGACY_DECISION_MANIFEST_VERSION as CORE_V2_DECISION_MANIFEST_VERSION,
+  CORE_V2_LEGACY_DECISION_TRACE_VERSION as CORE_V2_DECISION_TRACE_VERSION,
   CORE_V2_D03_DECISION_SOURCE_VERSION,
   CORE_V2_D04_DECISION_SOURCE_VERSION,
   CORE_V2_D06_DECISION_SOURCE_VERSION,
   CORE_V2_DERIVATIVES_SOURCE_VERSION,
-  CORE_V2_TECHNICAL_SOURCE_VERSION,
+  CORE_V2_LEGACY_TECHNICAL_SOURCE_VERSION as CORE_V2_TECHNICAL_SOURCE_VERSION,
+  CORE_V2_DECISION_MANIFEST_VERSION as CURRENT_MANIFEST_VERSION,
+  CORE_V2_DECISION_TRACE_VERSION as CURRENT_TRACE_VERSION,
+  CORE_V2_TECHNICAL_SOURCE_VERSION as CURRENT_TECHNICAL_VERSION,
+  CORE_V2_FORMULA_SNAPSHOT_VERSION as CURRENT_FORMULA_VERSION,
+  CORE_V2_IMPLEMENTATION_FILE_PATHS,
+  createCoreV2ImplementationApproval,
   CoreV2DecisionEvidenceError,
   appendCoreV2DecisionManifestReference,
   createCoreV2DecisionManifest,
@@ -407,7 +413,7 @@ test('graph fails closed for missing child, tampering, wrong association and RR 
   assert.throws(()=>createCoreV2DecisionManifest({analysisAt:ANALYSIS_AT,sourceCommit:SOURCE_COMMIT,
     instrument:DECISION_INSTRUMENT,
     references:{...clean.graph.manifest.references,technical:clean.sources.d03Record.reference}}),
-  {code:'MANIFEST_REFERENCE_ASSOCIATION_INVALID'});
+  {code:'MANIFEST_REFERENCE_VERSION_MIXED'});
   const bad=structuredClone(clean.trace.value); bad.rr.geometryDigest='0'.repeat(64);
   const badTrace=createCoreV2DecisionSourceRecord(CORE_V2_DECISION_TRACE_VERSION,bad);
   const refs={...clean.graph.manifest.references,trace:badTrace.reference};
@@ -689,4 +695,31 @@ test('represented D03 inline summary is reconstructed canonically and tampering 
   await assert.rejects(verifyCoreV2CompleteDecisionEvidence({store:fixture.store,
     manifestReference:fixture.manifest.reference,inlineEvidence:tampered,reconstructors:reconstructors()}),
   {code:'INLINE_SUMMARY_SOURCE_MISMATCH'});
+});
+
+test('technical source v3 is strict while historical v2 stays readable and cannot enter a mixed new manifest',()=>{
+  const base={version:CURRENT_TECHNICAL_VERSION,analysisAt:ANALYSIS_AT,
+    instrument:{canonicalSymbol:'BTCUSDT',instId:'BTC-USDT-SWAP',instrumentType:'SWAP',tickSize:'0.1',
+      observedAt:'2026-11-28T23:59:00.000Z',source:'OKX public instruments'},
+    ticker:{last:'100.123456789',price:'100.12345679',open24h:'99.5',
+      eventAt:'2026-11-28T23:58:59.000Z',observedAt:'2026-11-28T23:59:00.000Z',source:'OKX ticker'},
+    interval:'1D',candles:normalizedCandles()};
+  assert.equal(validateCoreV2TechnicalSource(base),true);
+  const unavailable=structuredClone(base);unavailable.ticker.open24h=null;
+  assert.equal(validateCoreV2TechnicalSource(unavailable),true);
+  const missing=structuredClone(base);delete missing.ticker.open24h;
+  assert.throws(()=>validateCoreV2TechnicalSource(missing),{code:'UNEXPECTED_PROPERTIES'});
+  const mismatched=structuredClone(base);mismatched.ticker.price='100.12345678';
+  assert.throws(()=>validateCoreV2TechnicalSource(mismatched),{code:'TICKER_PRICE_IDENTITY_MISMATCH'});
+  const currentRecord=createCoreV2DecisionSourceRecord(CURRENT_TECHNICAL_VERSION,base);
+  const historical=sourceRecords(),trace=buildTrace(historical);
+  const historicalTrace=createCoreV2DecisionSourceRecord(CORE_V2_DECISION_TRACE_VERSION,trace.value);
+  const references={technical:currentRecord.reference,d03:historical.d03Record.reference,
+    d04:historical.d04Record.reference,d05:historical.d05Record.reference,d06:historical.d06Record.reference,
+    derivatives:historical.derivatives.reference,trace:historicalTrace.reference};
+  assert.throws(()=>createCoreV2DecisionManifest({analysisAt:ANALYSIS_AT,sourceCommit:SOURCE_COMMIT,
+    instrument:DECISION_INSTRUMENT,references}),{code:'MANIFEST_REFERENCE_VERSION_MIXED'});
+  assert.equal(CURRENT_TRACE_VERSION,'core-v2-decision-trace-v3');
+  assert.equal(CURRENT_MANIFEST_VERSION,'core-v2-decision-manifest-v3');
+  assert.equal(CURRENT_FORMULA_VERSION,'core-v2-wave6-2a-snapshot-v2');
 });

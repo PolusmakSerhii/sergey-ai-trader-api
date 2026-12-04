@@ -8,7 +8,8 @@ import {
   calculateRSI, calculateEMA, calculateMACD, calculateLevels, calculateVolumeStats,
   calculateSwingLevels, calculateFVG, calculateOrderBlocks, calculatePremiumDiscount,
   calculateEqualHighLow, calculateImbalance, calculateCoreV2RawTradePlan,
-  applyCoreV2ExecutableGeometry, coreV2RiskRewardAtLeast,
+  applyCoreV2ExecutableGeometry, coreV2RiskRewardAtLeast, calculateCoreV2Trend,
+  calculateCoreV2PriceChange24h,
   CORE_V2_RR_POLICY_VERSION, CORE_V2_PLANNED_RR_CONTRACT_VERSION
 } from '../lib/core-v2-analytics.js';
 import {
@@ -22,7 +23,8 @@ import {
 import { evaluateCoreV2D06, CORE_V2_D06_CONTRACT_VERSION } from '../lib/core-v2-d06.js';
 import {
   CORE_V2_FORMULA_PROVENANCE, CORE_V2_RAW_GEOMETRY_TRANSFORMATIONS,
-  CORE_V2_RR_POLICY_A_TRANSFORMATIONS,
+  CORE_V2_RR_POLICY_A_TRANSFORMATIONS, CORE_V2_TREND_TRANSFORMATIONS,
+  CORE_V2_PRICE_CHANGE_TRANSFORMATIONS,
   CORE_V2_TRANSFORMED_FUNCTION_HASHES,
   verifyCoreV2FormulaProvenance
 } from '../lib/core-v2-formula-provenance.js';
@@ -74,6 +76,16 @@ async function sources() {
   const raw = CORE_V2_FORMULA_PROVENANCE.rawGeometry;
   original[raw.source.name] = extractFunction(market, raw.source.name);
   snapshot[raw.transformed.name] = extractFunction(analytics, raw.transformed.name, true);
+  const trend=CORE_V2_FORMULA_PROVENANCE.trend;
+  const extractedSourceBlocks={
+    [trend.source.name]:market.split('\n').slice(trend.source.startLine-1,trend.source.endLine).join('\n')
+  };
+  for(const source of CORE_V2_FORMULA_PROVENANCE.priceChange24h.source) {
+    extractedSourceBlocks[source.name]=market.split('\n').slice(source.startLine-1,source.endLine).join('\n');
+  }
+  snapshot[trend.transformed.name]=extractFunction(analytics,trend.transformed.name,true);
+  snapshot[CORE_V2_FORMULA_PROVENANCE.priceChange24h.transformed.name]=
+    extractFunction(analytics,CORE_V2_FORMULA_PROVENANCE.priceChange24h.transformed.name,true);
   const policyFunctions={};
   for(const name of Object.keys(CORE_V2_FORMULA_PROVENANCE.rrPolicy.adapters)) {
     const body=analytics.includes(`export function ${name}`)?analytics:
@@ -82,7 +94,7 @@ async function sources() {
   }
   const policySourceTexts={'lib/core-v2-analytics.js':analytics,'lib/core-v2-scoring.js':scoring,
     'lib/core-v2-exact-rr.js':exactRr};
-  return { market, original, snapshot, policyFunctions, policySourceTexts };
+  return { market, original, extractedSourceBlocks, snapshot, policyFunctions, policySourceTexts };
 }
 
 function oracle(sourceBodies, names) {
@@ -158,7 +170,8 @@ test('approved commit, market hash and every source/transformed function hash ve
     CORE_V2_FORMULA_PROVENANCE.sourceFileSha256);
   assert.equal(data.market, pinnedMarket);
   assert.equal(verifyCoreV2FormulaProvenance({ sourceCommit:CORE_V2_FORMULA_PROVENANCE.sourceCommit,
-    sourceText:data.market, extractedFunctions:data.original, snapshotFunctions:data.snapshot,
+    sourceText:data.market, extractedFunctions:data.original, extractedSourceBlocks:data.extractedSourceBlocks,
+    snapshotFunctions:data.snapshot,
     policyFunctions:data.policyFunctions,policySourceTexts:data.policySourceTexts }), true);
   assert.notEqual(currentHead, CORE_V2_FORMULA_PROVENANCE.sourceCommit,
     'descendant HEAD must not replace the pinned formula source commit');
@@ -177,12 +190,17 @@ test('trade-plan and formatter hashes use exact LF lines without a trailing newl
     [...CORE_V2_RAW_GEOMETRY_TRANSFORMATIONS]);
   assert.deepEqual(CORE_V2_FORMULA_PROVENANCE.rrPolicy.transformations,
     [...CORE_V2_RR_POLICY_A_TRANSFORMATIONS]);
+  assert.deepEqual(CORE_V2_FORMULA_PROVENANCE.trend.transformed.transformations,
+    [...CORE_V2_TREND_TRANSFORMATIONS]);
+  assert.deepEqual(CORE_V2_FORMULA_PROVENANCE.priceChange24h.transformed.transformations,
+    [...CORE_V2_PRICE_CHANGE_TRANSFORMATIONS]);
 });
 
 test('unauthorized source and transformed divergence use SOURCE_FORMULA_DIVERGED', async () => {
   const data = await sources();
   const base={sourceCommit:CORE_V2_FORMULA_PROVENANCE.sourceCommit,sourceText:data.market,
-    extractedFunctions:data.original,snapshotFunctions:data.snapshot,
+    extractedFunctions:data.original,extractedSourceBlocks:data.extractedSourceBlocks,
+    snapshotFunctions:data.snapshot,
     policyFunctions:data.policyFunctions,policySourceTexts:data.policySourceTexts};
   for (const mutation of [
     { sourceText:data.market + ' ', extractedFunctions:data.original, snapshotFunctions:data.snapshot },
@@ -190,6 +208,13 @@ test('unauthorized source and transformed divergence use SOURCE_FORMULA_DIVERGED
     { sourceText:data.market, extractedFunctions:{...data.original,calculateTradePlan:data.original.calculateTradePlan+' '}, snapshotFunctions:data.snapshot },
     { sourceText:data.market, extractedFunctions:{...data.original,formatMarketPrice:data.original.formatMarketPrice+' '}, snapshotFunctions:data.snapshot },
     { sourceText:data.market, extractedFunctions:data.original, snapshotFunctions:{...data.snapshot,calculateEMA:data.snapshot.calculateEMA+' '} },
+    { extractedSourceBlocks:{...data.extractedSourceBlocks,
+      inlineTrendClassification:data.extractedSourceBlocks.inlineTrendClassification+' '} },
+    { snapshotFunctions:{...data.snapshot,calculateCoreV2Trend:data.snapshot.calculateCoreV2Trend+' '} },
+    { extractedSourceBlocks:{...data.extractedSourceBlocks,
+      tickerPriceAndChangeRounding:data.extractedSourceBlocks.tickerPriceAndChangeRounding+' '} },
+    { snapshotFunctions:{...data.snapshot,
+      calculateCoreV2PriceChange24h:data.snapshot.calculateCoreV2PriceChange24h+' '} },
     { sourceText:data.market, extractedFunctions:data.original,
       snapshotFunctions:{...data.snapshot,calculateCoreV2RawTradePlan:data.snapshot.calculateCoreV2RawTradePlan+' '} },
     { policySourceTexts:{...data.policySourceTexts,'lib/core-v2-scoring.js':data.policySourceTexts['lib/core-v2-scoring.js']+' '} },
@@ -197,6 +222,34 @@ test('unauthorized source and transformed divergence use SOURCE_FORMULA_DIVERGED
       evaluateCoreV2PolicyAEligibility:data.policyFunctions.evaluateCoreV2PolicyAEligibility+' '} }
   ]) assert.throws(() => verifyCoreV2FormulaProvenance({...base,...mutation}),
     error => error.code === 'SOURCE_FORMULA_DIVERGED');
+});
+
+test('extracted Trend contract has exact independent source-block parity', async () => {
+  const { extractedSourceBlocks }=await sources();
+  const block=extractedSourceBlocks.inlineTrendClassification
+    .replace('    let trend = "Neutral";', 'let trend = "Neutral";')
+    .replaceAll('coin.current_price', 'price');
+  const context={};
+  vm.createContext(context);
+  vm.runInContext(`this.oracle=(price,ema20,ema50,ema100,ema200)=>{${block}\nreturn trend;}`,
+    context,{timeout:1000});
+  const cases=[
+    [120,110,100,90,80], [70,80,90,100,110], [100,100,90,80,70],
+    [100,90,100,80,70], [100,90,80,100,70], [100,90,80,70,100],
+    [100,90,90,80,70], [100,90,80,80,70], [100,90,80,70,70],
+    [100,0,-1,-2,-3], [100,null,90,80,70], [100,undefined,90,80,70],
+    [100,NaN,90,80,70], [100,Infinity,90,80,70],
+    [1.0000000000005,1.0000000000004,1.0000000000003,1.0000000000002,1.0000000000001],
+    [100,110,90,105,80]
+  ];
+  for(const args of cases) assert.equal(calculateCoreV2Trend(...args),context.oracle(...args));
+});
+
+test('pinned V1 price change preserves Number conversion, null behavior and four-decimal rounding',()=>{
+  const cases=[['100','80',25],['80','100',-20],['1.00005','1',0.005],
+    ['1.00004','1',0.004],['100','0',null],['100',null,null],['bad','100',null],
+    [Infinity,'100',null]];
+  for(const [last,open,expected] of cases) assert.equal(calculateCoreV2PriceChange24h(last,open),expected);
 });
 
 test('independent V1 oracle parity preserves RSI, MACD and volume semantics', async () => {
